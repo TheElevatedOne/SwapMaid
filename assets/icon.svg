@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>SwapMaid</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d6ebff"/>
+      <stop offset="1" stop-color="#fcd7e9"/>
+    </linearGradient>
+    <linearGradient id="hair" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8a5a44"/>
+      <stop offset="1" stop-color="#6a4233"/>
+    </linearGradient>
+    <linearGradient id="board" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#74dba6"/>
+      <stop offset="1" stop-color="#4fc08a"/>
+    </linearGradient>
+    <path id="spark" d="M0 -16 Q2 -2 16 0 Q2 2 0 16 Q-2 2 -16 0 Q-2 -2 0 -16Z"/>
+  </defs>
+
+  <rect x="16" y="16" width="480" height="480" rx="116" fill="url(#sky)"/>
+
+  <!-- twin tails and the hair behind the head -->
+  <ellipse cx="122" cy="258" rx="38" ry="76" transform="rotate(16 122 258)" fill="url(#hair)"/>
+  <ellipse cx="390" cy="258" rx="38" ry="76" transform="rotate(-16 390 258)" fill="url(#hair)"/>
+  <circle cx="256" cy="198" r="118" fill="url(#hair)"/>
+
+  <!-- dress, petticoat and apron -->
+  <path d="M208 296 Q256 282 304 296 L350 414 Q256 440 162 414Z" fill="#3d4268"/>
+  <g fill="#ffffff">
+    <circle cx="170" cy="418" r="13"/><circle cx="196" cy="425" r="13"/><circle cx="224" cy="430" r="13"/>
+    <circle cx="256" cy="432" r="13"/><circle cx="288" cy="430" r="13"/><circle cx="316" cy="425" r="13"/>
+    <circle cx="342" cy="418" r="13"/>
+  </g>
+  <path d="M228 300 Q256 292 284 300 L308 404 Q256 418 204 404Z" fill="#ffffff"/>
+  <path d="M236 352 Q256 344 276 352 L280 380 Q256 388 232 380Z" fill="#ffd9e6"/>
+
+  <!-- arms -->
+  <path d="M200 322 L180 368" stroke="#ffe4d2" stroke-width="20" stroke-linecap="round"/>
+  <circle cx="204" cy="314" r="22" fill="#3d4268"/>
+  <path d="M312 322 L352 350" stroke="#ffe4d2" stroke-width="20" stroke-linecap="round"/>
+  <circle cx="308" cy="314" r="22" fill="#3d4268"/>
+
+  <!-- the memory module being dusted -->
+  <g transform="rotate(-4 256 432)">
+    <rect x="88" y="398" width="336" height="68" rx="10" fill="url(#board)" stroke="#2f9a6b" stroke-width="6"/>
+    <g fill="#2f3350">
+      <rect x="108" y="410" width="60" height="30" rx="6"/><rect x="180" y="410" width="60" height="30" rx="6"/>
+      <rect x="272" y="410" width="60" height="30" rx="6"/><rect x="344" y="410" width="60" height="30" rx="6"/>
+    </g>
+    <g fill="#ffd257">
+      <rect x="104" y="448" width="10" height="15" rx="2"/><rect x="120" y="448" width="10" height="15" rx="2"/>
+      <rect x="136" y="448" width="10" height="15" rx="2"/><rect x="152" y="448" width="10" height="15" rx="2"/>
+      <rect x="168" y="448" width="10" height="15" rx="2"/><rect x="184" y="448" width="10" height="15" rx="2"/>
+      <rect x="200" y="448" width="10" height="15" rx="2"/><rect x="216" y="448" width="10" height="15" rx="2"/>
+      <rect x="232" y="448" width="10" height="15" rx="2"/>
+      <rect x="270" y="448" width="10" height="15" rx="2"/><rect x="286" y="448" width="10" height="15" rx="2"/>
+      <rect x="302" y="448" width="10" height="15" rx="2"/><rect x="318" y="448" width="10" height="15" rx="2"/>
+      <rect x="334" y="448" width="10" height="15" rx="2"/><rect x="350" y="448" width="10" height="15" rx="2"/>
+      <rect x="366" y="448" width="10" height="15" rx="2"/><rect x="382" y="448" width="10" height="15" rx="2"/>
+      <rect x="398" y="448" width="10" height="15" rx="2"/>
+    </g>
+    <rect x="250" y="454" width="12" height="15" rx="4" fill="#2f9a6b"/>
+  </g>
+
+  <!-- feather duster -->
+  <path d="M346 344 L396 384" stroke="#c08a5a" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="354" cy="350" r="13" fill="#ffe4d2"/>
+  <g>
+    <circle cx="398" cy="384" r="20" fill="#ffd98a"/>
+    <circle cx="422" cy="378" r="19" fill="#ffe7ad"/>
+    <circle cx="418" cy="402" r="20" fill="#ffd98a"/>
+    <circle cx="440" cy="396" r="17" fill="#ffefc8"/>
+    <circle cx="404" cy="406" r="15" fill="#ffe7ad"/>
+  </g>
+
+  <!-- head -->
+  <circle cx="256" cy="204" r="104" fill="#ffe4d2"/>
+  <path d="M150 214 Q146 108 256 98 Q366 108 362 214 Q346 172 318 160 Q304 192 284 164 Q262 198 236 164 Q212 192 198 160 Q166 172 150 214Z"
+        fill="url(#hair)"/>
+  <path d="M152 204 Q146 246 158 272 Q166 240 164 204Z" fill="url(#hair)"/>
+  <path d="M360 204 Q366 246 354 272 Q346 240 348 204Z" fill="url(#hair)"/>
+
+  <!-- frilled headband -->
+  <g fill="#ffffff" stroke="#d3d6ec" stroke-width="3">
+    <circle cx="176" cy="132" r="17"/><circle cx="207" cy="109" r="17"/><circle cx="240" cy="97" r="17"/>
+    <circle cx="272" cy="97" r="17"/><circle cx="305" cy="109" r="17"/><circle cx="336" cy="132" r="17"/>
+  </g>
+  <path d="M160 160 Q256 62 352 160" fill="none" stroke="#d3d6ec" stroke-width="24" stroke-linecap="round"/>
+  <path d="M160 160 Q256 62 352 160" fill="none" stroke="#ffffff" stroke-width="18" stroke-linecap="round"/>
+
+  <!-- ribbons on the twin tails -->
+  <g fill="#ff8fb0">
+    <path d="M150 196 L128 182 L130 208Z"/><path d="M150 196 L166 176 L172 202Z"/>
+    <path d="M362 196 L384 182 L382 208Z"/><path d="M362 196 L346 176 L340 202Z"/>
+  </g>
+  <circle cx="150" cy="196" r="7" fill="#ff6f9a"/>
+  <circle cx="362" cy="196" r="7" fill="#ff6f9a"/>
+
+  <!-- face -->
+  <ellipse cx="192" cy="258" rx="18" ry="10" fill="#ff8fab" opacity=".55"/>
+  <ellipse cx="320" cy="258" rx="18" ry="10" fill="#ff8fab" opacity=".55"/>
+  <g>
+    <ellipse cx="214" cy="228" rx="18" ry="23" fill="#3a2a4d"/>
+    <ellipse cx="214" cy="237" rx="12" ry="11" fill="#8f6bff" opacity=".6"/>
+    <circle cx="207" cy="218" r="7" fill="#ffffff"/>
+    <circle cx="221" cy="238" r="3.5" fill="#ffffff"/>
+    <ellipse cx="298" cy="228" rx="18" ry="23" fill="#3a2a4d"/>
+    <ellipse cx="298" cy="237" rx="12" ry="11" fill="#8f6bff" opacity=".6"/>
+    <circle cx="291" cy="218" r="7" fill="#ffffff"/>
+    <circle cx="305" cy="238" r="3.5" fill="#ffffff"/>
+  </g>
+  <path d="M245 262 Q256 278 267 262Z" fill="#e8607a"/>
+
+  <!-- collar and bow -->
+  <path d="M230 296 Q256 304 282 296 L276 312 Q256 304 236 312Z" fill="#ffffff"/>
+  <path d="M256 312 L236 300 L236 324Z" fill="#ff8fb0"/>
+  <path d="M256 312 L276 300 L276 324Z" fill="#ff8fb0"/>
+  <circle cx="256" cy="312" r="7" fill="#ff6f9a"/>
+
+  <!-- sparkles: it is clean now -->
+  <use href="#spark" transform="translate(452 340) scale(1.2)" fill="#ffffff"/>
+  <use href="#spark" transform="translate(470 372) scale(.6)" fill="#fff6c9"/>
+  <use href="#spark" transform="translate(74 366) scale(.9)" fill="#ffffff"/>
+  <use href="#spark" transform="translate(96 140) scale(.7)" fill="#ffffff"/>
+  <use href="#spark" transform="translate(420 120) scale(1)" fill="#ffffff"/>
+</svg>

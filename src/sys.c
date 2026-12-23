@@ -1,0 +1,160 @@
+/* The only code that changes anything: swapoff(2) and swapon(2). */
+#include "swapmaid.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/swap.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static void ignore(int signal_number) {
+    (void)signal_number;
+}
+
+/*
+ * Could swapon(2) open this device from here? Asked before it is turned off, because a sandbox
+ * with read-only mounts or hidden device nodes lets swapoff through and then refuses swapon.
+ */
+bool sys_usable(const struct swapdev *dev, int *err) {
+    /* A partition is opened read-only: closing a writable one makes udev probe it again. */
+    int fd = open(dev->path, (dev->block ? O_RDONLY : O_RDWR) | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
+
+    if (fd >= 0) {
+        close(fd);
+    } else if (errno != EBUSY && errno != ETXTBSY) {
+        *err = errno;
+        return false;
+    }
+    /* open(2) does not look at read-only bind mounts for a device node, access(2) does. */
+    if (faccessat(AT_FDCWD, dev->path, R_OK | W_OK, AT_EACCESS) != 0) {
+        *err = errno;
+        return false;
+    }
+    return true;
+}
+
+int sys_swapon(const char *path, int flags) {
+    return swapon(path, flags) == 0 ? 0 : errno;
+}
+
+static void progress(const struct env *env, const struct swapdev *dev) {
+    static struct swapdev devs[MAX_SWAPS];
+    int count = read_swaps(env, devs, MAX_SWAPS);
+
+    for (int i = 0; i < count; i++) {
+        if (strcmp(devs[i].path, dev->path) != 0)
+            continue;
+        fprintf(stderr, "\r\033[K  %s of %s left", size_text(devs[i].used), size_text(dev->used));
+        fflush(stderr);
+    }
+}
+
+/*
+ * Turns the device off and on again in a child process and watches the RAM meanwhile. swapoff(2)
+ * returns when everything is back in RAM, which can take minutes; a signal makes it give up, and
+ * then the kernel leaves the device on with whatever is still in it. So the child gets a signal
+ * when available RAM is down to the floor, and when this process is told to stop.
+ *
+ * The child also turns the device on again, right away and with signals blocked, so that nothing
+ * that happens to this process can leave it off.
+ */
+enum cycle sys_cycle(const struct env *env, const struct swapdev *dev, int flags, uint64_t floor, int *err) {
+    bool show = !quiet && isatty(STDERR_FILENO);
+    bool stopped = false, interrupted = false;
+    int report[2], errors[2] = {0, 0};
+    pid_t parent = getpid(), child;
+    ssize_t got;
+
+    if (pipe2(report, O_CLOEXEC) != 0) {
+        *err = errno;
+        return CYCLE_FAILED;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    child = fork();
+    if (child < 0) {
+        *err = errno;
+        close(report[0]);
+        close(report[1]);
+        return CYCLE_FAILED;
+    }
+    if (child == 0) {
+        struct sigaction action;
+        sigset_t all;
+
+        memset(&action, 0, sizeof action);
+        action.sa_handler = ignore;
+        sigemptyset(&action.sa_mask);
+        sigaction(SIGTERM, &action, NULL);
+        sigaction(SIGINT, &action, NULL);
+        sigaction(SIGHUP, &action, NULL);
+        /* Without the parent nobody watches the RAM: give up then. */
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() != parent)
+            _exit(1);
+
+        if (swapoff(dev->path) != 0) {
+            errors[0] = errno;
+        } else {
+            sigfillset(&all);
+            sigprocmask(SIG_BLOCK, &all, NULL);
+            for (int attempt = 0; attempt < 3; attempt++) {
+                if (attempt > 0)
+                    nap(200);
+                errors[1] = swapon(dev->path, flags) == 0 ? 0 : errno;
+                if (errors[1] == 0)
+                    break;
+            }
+        }
+        got = write(report[1], errors, sizeof errors);
+        _exit(got == (ssize_t)sizeof errors ? 0 : 1);
+    }
+
+    close(report[1]);
+    for (unsigned tick = 0;; tick++) {
+        struct meminfo mem;
+        int status;
+        pid_t done = waitpid(child, &status, WNOHANG);
+
+        if (done == child || (done < 0 && errno != EINTR))
+            break;
+        if (!stopped && !interrupted) {
+            if (stop_requested) {
+                interrupted = true;
+                kill(child, SIGTERM);
+            } else if (read_meminfo(env, &mem) != 0 || mem.available <= floor) {
+                /* Not being able to look counts as being at the floor. */
+                stopped = true;
+                kill(child, SIGTERM);
+            }
+        }
+        if (show && tick % 4 == 0)
+            progress(env, dev);
+        nap(50);
+    }
+    if (show) {
+        fputs("\r\033[K", stderr);
+        fflush(stderr);
+    }
+    got = read(report[0], errors, sizeof errors);
+    close(report[0]);
+
+    if (got != (ssize_t)sizeof errors) {
+        /* The child was killed. The kernel abandons swapoff then, and clean_swap() checks. */
+        if (interrupted)
+            return CYCLE_INTERRUPTED;
+        if (stopped)
+            return CYCLE_STOPPED;
+        *err = ECANCELED;
+        return CYCLE_FAILED;
+    }
+    if (errors[0] == 0)
+        return CYCLE_DONE; /* if swapon failed in the child, clean_swap() finds the device missing */
+    if (errors[0] == EINTR)
+        return stopped ? CYCLE_STOPPED : CYCLE_INTERRUPTED;
+    *err = errors[0];
+    return CYCLE_FAILED;
+}

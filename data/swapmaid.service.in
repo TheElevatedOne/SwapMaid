@@ -1,0 +1,41 @@
+[Unit]
+Description=Move swap back into RAM once memory use has settled
+Documentation=https://github.com/TheElevatedOne/SwapMaid
+
+[Service]
+Type=simple
+ExecStart=@BINDIR@/swapmaid watch
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=30
+
+# Reading swap back in is bulk work: stay out of the way of everything else.
+Nice=19
+IOSchedulingClass=idle
+
+# It reads /proc and calls swapoff and swapon, nothing else.
+#
+# Left out on purpose: PrivateDevices, DeviceAllow, ProtectClock (it sets DeviceAllow),
+# ProtectSystem=strict and ProtectHome. swapon has to open the swap partitions and swap files
+# read-write, wherever they are; with any of these it would be refused after swapoff went through.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_ADMIN
+PrivateNetwork=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictAddressFamilies=none
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @swap
+# Not ~@privileged: that set contains @swap.
+SystemCallFilter=~@chown @keyring @memlock @resources @setuid
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

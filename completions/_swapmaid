@@ -1,0 +1,22 @@
+#compdef swapmaid
+
+_swapmaid() {
+    local -a commands
+    commands=(
+        'status:show RAM and swap use and what a clean would do'
+        'clean:move swap back into RAM now'
+        'watch:keep running and clean when memory use has settled'
+    )
+    _arguments -C \
+        '(-n --dry-run)'{-n,--dry-run}'[show what would be done, change nothing]' \
+        '(-c --config)'{-c,--config}'[read this file instead of /etc/swapmaid.conf]:file:_files' \
+        '(-q --quiet)'{-q,--quiet}'[print errors only]' \
+        '(- *)'{-h,--help}'[print help]' \
+        '(- *)'{-V,--version}'[print the version]' \
+        '1:command:->command'
+    case $state in
+        command) _describe -t commands 'command' commands ;;
+    esac
+}
+
+_swapmaid "$@"

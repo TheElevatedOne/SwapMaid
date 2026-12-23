@@ -1,0 +1,99 @@
+name: Build
+
+# Builds and tests swapmaid on x86_64 and aarch64. Pushing a tag (0.1.0, no "v") also publishes the
+# tarballs the -bin package installs, as a release of that tag.
+
+on:
+  push:
+    branches: [main]
+    tags: ["[0-9]*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches VERSION
+        if: github.ref_type == 'tag'
+        run: |
+          if [ "$GITHUB_REF_NAME" != "$(cat VERSION)" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME is not VERSION $(cat VERSION)"
+            exit 1
+          fi
+
+      - name: Changelog has this version
+        run: grep -qx "## $(cat VERSION)" CHANGELOG.md
+
+      - name: Build
+        run: make CFLAGS="-O2 -Wall -Wextra -Werror"
+
+      - name: Test
+        run: make CFLAGS="-O2 -Wall -Wextra -Werror" test
+
+      - name: Service file
+        run: systemd-analyze verify --man=no build/swapmaid.service || true
+
+      # The real swapoff and swapon and the real service, on the runner's own kernel.
+      - name: Integration test
+        run: |
+          make CFLAGS="-O2 -Wall -Wextra -Werror" build/pageout
+          sudo SWAPMAID_INTEGRATION=yes sh tests/integration.sh build/swapmaid build/pageout build/swapmaid.service
+
+      - name: Package
+        run: |
+          make dist ARCH=${{ matrix.arch }}
+          cd dist
+          sha256sum -c ./*.sha256
+          tar -tzf ./*.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swapmaid-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v v="## $TAG" '$0 == v {found=1; next} found && /^## / {exit} found' CHANGELOG.md > release-notes.md
+          cat release-notes.md
+
+      - name: Publish
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "SwapMaid $TAG" --notes-file release-notes.md --verify-tag
+          fi
+          gh release upload "$TAG" dist/* --clobber
