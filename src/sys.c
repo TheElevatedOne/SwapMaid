@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/swap.h>
@@ -65,6 +66,8 @@ static uint64_t left_in(const struct env *env, const struct swapdev *dev) {
 enum cycle sys_cycle(const struct env *env, const struct swapdev *dev, int flags, uint64_t floor, int *err) {
     bool show = !quiet && isatty(STDERR_FILENO);
     bool stopped = false, interrupted = false;
+    /* SWAPMAID_TRACE=1 prints every look, for finding out why it stopped where it did. */
+    bool trace = getenv("SWAPMAID_TRACE") != NULL;
     int report[2], errors[2] = {0, 0};
     uint64_t biggest = dev->used;
     pid_t parent = getpid(), child;
@@ -129,6 +132,11 @@ enum cycle sys_cycle(const struct env *env, const struct swapdev *dev, int flags
         /* Looking at every process takes a while: every tenth time is enough. */
         if (tick % 10 == 0)
             biggest = read_swappers(env, &swappers) == 0 ? swappers.biggest : dev->used;
+        if (trace && read_meminfo(env, &mem) == 0)
+            fprintf(stderr, "trace %llu ms: available %llu kB, floor %llu kB, left %llu kB, biggest %llu kB%s\n",
+                    (unsigned long long)(tick * 20), (unsigned long long)(mem.available / 1024),
+                    (unsigned long long)(floor / 1024), (unsigned long long)(left / 1024),
+                    (unsigned long long)(biggest / 1024), stopped ? ", stopping" : "");
         if (!stopped && !interrupted) {
             if (stop_requested) {
                 interrupted = true;

@@ -192,9 +192,11 @@ before=$(field "$file" 4)
 available=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
 printf 'reserve = %sK\n' $((available - 448 * 1024)) > "$conf"
 "$bin" --config "$conf" status | sed 's/^/   /'
-"$bin" --config "$conf" clean > "$work/clean.log" 2>&1
+grep -E '^(MemFree|MemAvailable|Cached|SwapCached|Active.file|Inactive.file)' /proc/meminfo | sed 's/^/   /'
+SWAPMAID_TRACE=1 "$bin" --config "$conf" clean > "$work/clean.log" 2>&1
 status=$?
 sed 's/^/   /' "$work/clean.log"
+grep -E '^(MemFree|MemAvailable|Cached|SwapCached|Active.file|Inactive.file)' /proc/meminfo | sed 's/^/   /'
 [ "$status" = 3 ] || fail "clean with 448 MiB of room: exit $status, expected 3"
 active "$file" 100
 active "$loop" 90
@@ -207,7 +209,7 @@ echo "   $(((before - after) / 1024)) of $((before / 1024)) MiB moved, $((after 
 number=0
 for helper in $pids_c; do
     number=$((number + 1))
-    finish "c$number" "$helper" 131072
+    finish "c$number" "$helper" 140000
 done
 
 echo "== 3. The service does the same on its own, inside its sandbox"
