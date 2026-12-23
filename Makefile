@@ -13,7 +13,8 @@ BUILD      ?= build
 
 CPPFLAGS   += -D_GNU_SOURCE -DSYSCONFDIR='"$(SYSCONFDIR)"' -DSWAPMAID_VERSION='"$(VERSION)"'
 # The program runs as root: build it hardened.
-HARDENING  ?= -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE
+HARDENING  ?= -fstack-protector-strong -fPIE \
+              $(if $(findstring _FORTIFY_SOURCE,$(CPPFLAGS) $(CFLAGS)),,-D_FORTIFY_SOURCE=2)
 LDHARDEN   ?= -pie -Wl,-z,relro,-z,now
 
 BIN        := $(BUILD)/swapmaid
