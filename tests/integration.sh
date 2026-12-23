@@ -76,9 +76,14 @@ emptied() {
     fi
 }
 
-# NAME SIZE_MIB: starts a helper and waits until its memory is in swap. Sets $pid.
+# NAME SIZE_MIB [scope]: starts a helper and waits until its memory is in swap. Sets $pid.
+# With "scope" the helper gets a cgroup of its own, for evict().
 page_out() {
-    "$pageout" "$2" "$work/$1" &
+    if [ "${3:-}" = scope ]; then
+        systemd-run --quiet --scope --collect "$pageout" "$2" "$work/$1" &
+    else
+        "$pageout" "$2" "$work/$1" &
+    fi
     pid=$!
     helpers="$helpers $pid"
     tries=0
@@ -98,6 +103,18 @@ page_out() {
     echo "   $1: $((paged / 1024)) MiB paged out"
 }
 
+# PID: pages that were just written to swap are still in RAM as well, in the swap cache, and
+# reading them back costs no memory. This makes the kernel drop them, so that it does.
+evict() {
+    group="/sys/fs/cgroup$(sed -n 's/^0:://p' "/proc/$1/cgroup")"
+    for round in 1 2 3; do
+        cat "$group/memory.current" > "$group/memory.reclaim" 2>/dev/null
+    done
+    now=$(cat "$group/memory.current")
+    echo "   $((now / 1048576)) MiB of it left in RAM"
+    [ "$now" -lt 134217728 ] || fail "could not get the helper's memory out of RAM"
+}
+
 # NAME PID MAX_KB: wakes the helper; its memory has to be intact, with at most MAX_KB still in swap.
 finish() {
     kill -USR1 "$2" 2>/dev/null
@@ -114,6 +131,22 @@ finish() {
         echo "   ok: $1 has its memory back intact, $left kB in swap"
     fi
 }
+
+zram=$(awk '$1 ~ /^\/dev\/zram/ { print $1; exit }' /proc/swaps)
+if [ -n "$zram" ]; then
+    echo "== 0. This machine has zram swap: a clean empties it and puts it back"
+    priority=$(field "$zram" 5)
+    page_out z 64
+    pid_z=$pid
+    sed 's/^/   /' /proc/swaps
+    "$bin" --config /dev/null clean > "$work/clean.log" 2>&1
+    status=$?
+    sed 's/^/   /' "$work/clean.log"
+    [ "$status" = 0 ] || fail "clean: exit $status, expected 0"
+    active "$zram" "$priority"
+    emptied "$zram"
+    finish z "$pid_z" 1024
+fi
 
 echo "== Setting up a swap file and a loop device"
 dd if=/dev/zero of="$file" bs=1M count=1536 status=none
@@ -148,8 +181,9 @@ finish a "$pid_a" 1024
 finish b "$pid_b" 1024
 
 echo "== 2. With little room it moves what fits, stops, and leaves swap on"
-page_out c 1024
+page_out c 1024 scope
 pid_c=$pid
+evict "$pid_c"
 before=$(field "$file" 4)
 available=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
 printf 'reserve = %sK\n' $((available - 256 * 1024)) > "$conf"
