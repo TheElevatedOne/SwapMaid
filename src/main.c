@@ -67,10 +67,13 @@ static bool stderr_is_journal(void) {
 static int cmd_status(const struct env *env, const struct config *config) {
     static struct swapdev devs[MAX_SWAPS];
     struct meminfo mem;
-    uint64_t ram_used, in_swap, movable, limit;
+    struct swappers swappers;
+    struct estimate estimate;
+    uint64_t ram_used, in_swap, limit;
     int count;
 
-    if (read_meminfo(env, &mem) != 0 || (count = read_swaps(env, devs, MAX_SWAPS)) < 0)
+    if (read_meminfo(env, &mem) != 0 || (count = read_swaps(env, devs, MAX_SWAPS)) < 0 ||
+        read_swappers(env, &swappers) != 0)
         return RC_ERROR;
     sort_by_priority(devs, count);
     ram_used = mem.total - mem.available;
@@ -93,15 +96,18 @@ static int cmd_status(const struct env *env, const struct config *config) {
         say("Swap is empty, nothing to clean.");
         return RC_OK;
     }
-    movable = clean_estimate(config, &mem, devs, count);
-    if (movable >= in_swap)
+    clean_estimate(config, &mem, devs, count, &swappers, &estimate);
+    if (!estimate.partial)
         say("A clean now would move all of it back into RAM.");
-    else if (movable > 0)
-        say("A clean now would move about %s, the rest does not fit while %s of RAM is kept free.",
-            size_text(movable), size_text(amount_of(config->reserve, mem.total)));
+    else if (estimate.moved > 0)
+        say("A clean now would move up to %s, no more fits while %s of RAM is kept free.",
+            size_text(estimate.moved), size_text(amount_of(config->reserve, mem.total)));
     else
-        say("A clean now would move nothing: %s of RAM is available and %s is kept free.",
-            size_text(mem.available), size_text(amount_of(config->reserve, mem.total)));
+        say("A clean now would move nothing: %s of RAM can be used and the next step needs %s.",
+            size_text(estimate.room), size_text(estimate.step));
+    if (swappers.biggest > 0)
+        say("The biggest program in swap is %s (%d) with %s.", swappers.name, swappers.pid,
+            size_text(swappers.biggest));
 
     if (in_swap <= amount_of(config->min_swap, mem.swap_total))
         say("The service cleans once more than %s of swap is used.", amount_text(config->min_swap));

@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <mntent.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/swap.h>
@@ -135,6 +136,48 @@ uint64_t swap_used(const struct swapdev *devs, int count) {
     for (int i = 0; i < count; i++)
         used += devs[i].used;
     return used;
+}
+
+/*
+ * How much each program has in swap. swapoff(2) brings memory back one program at a time and
+ * cannot be stopped in the middle of one, so the biggest of them is the size of a step.
+ */
+int read_swappers(const struct env *env, struct swappers *out) {
+    DIR *list = opendir(env->proc);
+    struct dirent *entry;
+
+    memset(out, 0, sizeof *out);
+    if (!list) {
+        complain("%s: %s", env->proc, strerror(errno));
+        return -1;
+    }
+    while ((entry = readdir(list))) {
+        char path[PATH_LEN], line[256], name[sizeof out->name] = "";
+        unsigned long long kb = 0;
+        FILE *file;
+
+        if (!isdigit((unsigned char)entry->d_name[0]))
+            continue;
+        if (snprintf(path, sizeof path, "%s/%s/status", env->proc, entry->d_name) >= (int)sizeof path)
+            continue;
+        if (!(file = fopen(path, "re")))
+            continue; /* it is gone already */
+        while (fgets(line, sizeof line, file)) {
+            if (strncmp(line, "Name:", 5) == 0)
+                sscanf(line + 5, " %31[^\n]", name);
+            else if (sscanf(line, "VmSwap: %llu kB", &kb) == 1)
+                break;
+        }
+        fclose(file);
+        out->sum += kb * 1024;
+        if (kb * 1024 > out->biggest) {
+            out->biggest = kb * 1024;
+            out->pid = atoi(entry->d_name);
+            memcpy(out->name, name, sizeof out->name);
+        }
+    }
+    closedir(list);
+    return 0;
 }
 
 /* The discard policy in a list of swap options such as "defaults,discard=once,pri=5". */

@@ -2,7 +2,7 @@
 
 ![Static Badge](https://img.shields.io/badge/CLAUDE-VIBECODED?style=for-the-badge&logo=claude&label=VIBECODED&labelColor=%23333333&color=%23de7356) [![AUR Version](https://img.shields.io/aur/version/swapmaid-bin?style=for-the-badge&logo=archlinux)](https://aur.archlinux.org/packages/swapmaid-bin) [![AUR Version](https://img.shields.io/aur/version/swapmaid-git?style=for-the-badge&logo=archlinux)](https://aur.archlinux.org/packages/swapmaid-git)
 
-<p align="center"><img src="assets/icon.png" alt="SwapMaid icon: a maid dusting a memory module" width="128"></p>
+<p align="center"><img src="assets/icon.png" alt="SwapMaid icon: a memory chip in a maid's uniform, with a feather duster" width="128"></p>
 
 Moves what sits in swap back into RAM on Linux, by hand with one command or on its own with a service.
 
@@ -17,6 +17,7 @@ Swap  7.8 GiB of 8.0 GiB used (98%)
   /dev/nvme0n1p3  partition  7.8 GiB of 8.0 GiB  priority -1
 
 A clean now would move all of it back into RAM.
+The biggest program in swap is firefox (4242) with 1.9 GiB.
 The service cleans once RAM use has stayed under 15.6 GiB for 60s.
 $ sudo swapmaid clean
 /dev/nvme0n1p3: moving 7.8 GiB back into RAM.
@@ -25,10 +26,10 @@ Moved 7.8 GiB back into RAM, swap is empty.
 
 - **Waits for a calm moment**: the service acts only when more than 4 GiB of swap is used and RAM use has
   stayed under 50% for 60 seconds. All three numbers are settings.
-- **Never fills the RAM**: 10% of it stays available. If the swap holds more than fits, SwapMaid moves what
-  fits, stops, and leaves the rest in swap with swap still on.
+- **Never fills the RAM**: 10% of it stays available. If the swap holds more than fits, SwapMaid moves back
+  as many whole programs as fit, stops, and leaves the rest in swap with swap still on.
 - **Leaves swap as it found it**: every device comes back with the priority and discard policy it had.
-- **Small**: about 1400 lines of C, no dependencies besides libc, nothing is ever executed.
+- **Small**: about 1500 lines of C, no dependencies besides libc, nothing is ever executed.
 - **Dry run**: `swapmaid clean -n` shows what would move and changes nothing.
 
 ## Sections
@@ -127,13 +128,17 @@ When the swap holds more than the RAM has room for, a clean is partial:
 ```console
 $ sudo swapmaid clean
 /dev/sda2: moving 6.0 GiB back into RAM.
-Moved 4.2 GiB back into RAM, 1.8 GiB stays in swap: the rest does not fit while 819 MiB of RAM is kept free.
+Moved 3.0 GiB back into RAM, 3.0 GiB stays in swap: no more fits while 819 MiB of RAM is kept free.
 $ echo $?
 3
 ```
 
 The size of the swap does not matter for this, only how much of it is used. Swap that is bigger than the RAM is
 fine.
+
+The kernel brings memory back one program at a time and cannot stop in the middle of one. So a partial clean
+moves whole programs, and it stops while the biggest one that is still in swap would fit. If a single program
+has more in swap than the RAM has room for, nothing moves and SwapMaid names that program.
 
 ## Configuration
 
@@ -156,12 +161,14 @@ Sizes take `K`, `M`, `G` or `T`, as powers of 1024. Times take `s`, `m` or `h`. 
 The only way to make the kernel empty a swap device is to turn it off. For each device with something in it,
 highest priority first, SwapMaid:
 
-1. checks that there is room: available RAM minus `reserve`;
+1. checks that there is room for the next step. The room is available RAM minus `reserve`. The step is
+   everything in the device, or, when that does not fit, the biggest program in swap plus the shared memory
+   in swap plus 128 MiB;
 2. checks that the device could be turned on again from where it runs, and works out its priority and discard
    policy (from `/proc/swaps`, `/etc/fstab` and systemd `.swap` units);
-3. calls `swapoff(2)` in a child process and watches `/proc/meminfo` every 50 ms. When available RAM is down to
-   `reserve`, or on <kbd>Ctrl</kbd>+<kbd>C</kbd>, the child gets a signal, `swapoff` gives up, and the kernel
-   leaves the device on with whatever is still in it;
+3. calls `swapoff(2)` in a child process and looks at `/proc` every 20 ms. When the room is too small for the
+   next step, or on <kbd>Ctrl</kbd>+<kbd>C</kbd>, the child gets a signal. `swapoff` finishes the program it
+   is at, gives up, and the kernel leaves the device on with whatever is still in it;
 4. calls `swapon(2)` right after a `swapoff` that went through.
 
 If a device ever fails to come back, SwapMaid says so, prints the `swapon` command for it and exits with
@@ -171,6 +178,10 @@ Things to know:
 
 - While a device is being emptied it takes no new pages. With a single swap device there is no usable swap for
   that time, which is why `reserve` exists.
+- Shared memory and tmpfs files in swap belong to no program. They come back first and in one piece. SwapMaid
+  estimates their size as the used swap minus what the programs have in it.
+- <kbd>Ctrl</kbd>+<kbd>C</kbd> and stopping the service take effect when the program that is being moved is
+  done, which can take a while for a big one.
 - Reading several GiB back takes from seconds to a few minutes. The service runs at the lowest CPU and I/O
   priority.
 - Devices with a default (negative) priority can end up in a different order among themselves after a partial
@@ -183,11 +194,12 @@ Things to know:
 Every push runs, on x86_64 and aarch64:
 
 - unit tests of the parsers and of the clean logic against a made-up machine;
-- an integration test as root on the runner's kernel: memory is pushed into a swap file and a swap partition (a
-  loop device), `swapmaid clean` and the sandboxed service have to empty both, put them back at their priority
-  and leave the memory intact; a second run with too little room has to stop early with swap still on.
+- an integration test as root on the runner's kernel: memory is pushed into a swap file, a swap partition (a
+  loop device) and, on x86_64, the runner's zram swap. `swapmaid clean` and the sandboxed service have to
+  empty them, put them back at their priority and leave the memory intact. A second run with eight programs
+  and too little room has to stop early, within the room it had, with swap still on.
 
-Not tested: zram, encrypted swap, and a discard policy on a real SSD.
+Not tested: encrypted swap, and a discard policy on a real SSD.
 
 ## License
 

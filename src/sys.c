@@ -40,23 +40,24 @@ int sys_swapon(const char *path, int flags) {
     return swapon(path, flags) == 0 ? 0 : errno;
 }
 
-static void progress(const struct env *env, const struct swapdev *dev) {
+/* What is still in the device. Nothing once it is off, everything when that cannot be read. */
+static uint64_t left_in(const struct env *env, const struct swapdev *dev) {
     static struct swapdev devs[MAX_SWAPS];
     int count = read_swaps(env, devs, MAX_SWAPS);
 
-    for (int i = 0; i < count; i++) {
-        if (strcmp(devs[i].path, dev->path) != 0)
-            continue;
-        fprintf(stderr, "\r\033[K  %s of %s left", size_text(devs[i].used), size_text(dev->used));
-        fflush(stderr);
-    }
+    for (int i = 0; i < count; i++)
+        if (strcmp(devs[i].path, dev->path) == 0)
+            return devs[i].used;
+    return count < 0 ? dev->used : 0;
 }
 
 /*
  * Turns the device off and on again in a child process and watches the RAM meanwhile. swapoff(2)
  * returns when everything is back in RAM, which can take minutes; a signal makes it give up, and
- * then the kernel leaves the device on with whatever is still in it. So the child gets a signal
- * when available RAM is down to the floor, and when this process is told to stop.
+ * then the kernel leaves the device on with whatever is still in it. The kernel only looks for
+ * that signal between two programs, though, never in the middle of one. So the child gets it as
+ * soon as the biggest program still in swap would not fit above the floor any more (see
+ * clean_must_stop()), and when this process is told to stop.
  *
  * The child also turns the device on again, right away and with signals blocked, so that nothing
  * that happens to this process can leave it off.
@@ -65,6 +66,7 @@ enum cycle sys_cycle(const struct env *env, const struct swapdev *dev, int flags
     bool show = !quiet && isatty(STDERR_FILENO);
     bool stopped = false, interrupted = false;
     int report[2], errors[2] = {0, 0};
+    uint64_t biggest = dev->used;
     pid_t parent = getpid(), child;
     ssize_t got;
 
@@ -116,24 +118,33 @@ enum cycle sys_cycle(const struct env *env, const struct swapdev *dev, int flags
     close(report[1]);
     for (unsigned tick = 0;; tick++) {
         struct meminfo mem;
+        struct swappers swappers;
+        uint64_t left;
         int status;
         pid_t done = waitpid(child, &status, WNOHANG);
 
         if (done == child || (done < 0 && errno != EINTR))
             break;
+        left = left_in(env, dev);
+        /* Looking at every process takes a while: every tenth time is enough. */
+        if (tick % 10 == 0)
+            biggest = read_swappers(env, &swappers) == 0 ? swappers.biggest : dev->used;
         if (!stopped && !interrupted) {
             if (stop_requested) {
                 interrupted = true;
                 kill(child, SIGTERM);
-            } else if (read_meminfo(env, &mem) != 0 || mem.available <= floor) {
+            } else if (read_meminfo(env, &mem) != 0 || clean_must_stop(mem.available, floor, left, biggest)) {
                 /* Not being able to look counts as being at the floor. */
                 stopped = true;
                 kill(child, SIGTERM);
             }
         }
-        if (show && tick % 4 == 0)
-            progress(env, dev);
-        nap(50);
+        if (show && tick % 10 == 0) {
+            fprintf(stderr, "\r\033[K  %s of %s left%s", size_text(left), size_text(dev->used),
+                    stopped || interrupted ? ", stopping after this program" : "");
+            fflush(stderr);
+        }
+        nap(20);
     }
     if (show) {
         fputs("\r\033[K", stderr);

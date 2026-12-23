@@ -180,25 +180,35 @@ emptied "$file"
 finish a "$pid_a" 1024
 finish b "$pid_b" 1024
 
-echo "== 2. With little room it moves what fits, stops, and leaves swap on"
-page_out c 1024 scope
-pid_c=$pid
-evict "$pid_c"
+echo "== 2. With little room it moves whole programs while they fit, stops, and leaves swap on"
+# swapoff cannot stop in the middle of a program, so this takes several: 8 x 128 MiB, 448 MiB of room.
+pids_c=""
+for number in 1 2 3 4 5 6 7 8; do
+    page_out "c$number" 128 scope
+    evict "$pid"
+    pids_c="$pids_c $pid"
+done
 before=$(field "$file" 4)
 available=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
-printf 'reserve = %sK\n' $((available - 256 * 1024)) > "$conf"
+printf 'reserve = %sK\n' $((available - 448 * 1024)) > "$conf"
+"$bin" --config "$conf" status | sed 's/^/   /'
 "$bin" --config "$conf" clean > "$work/clean.log" 2>&1
 status=$?
 sed 's/^/   /' "$work/clean.log"
-[ "$status" = 3 ] || fail "clean with 256 MiB of room: exit $status, expected 3"
+[ "$status" = 3 ] || fail "clean with 448 MiB of room: exit $status, expected 3"
 active "$file" 100
 active "$loop" 90
 after=$(field "$file" 4)
 after=${after:-0}
 echo "   $(((before - after) / 1024)) of $((before / 1024)) MiB moved, $((after / 1024)) MiB left"
-[ "$after" -gt 0 ] || fail "everything moved although there was room for 256 MiB only"
-[ "$after" -lt "$before" ] || fail "nothing moved although there was room for 256 MiB"
-finish c "$pid_c" 1048576
+[ "$after" -gt 0 ] || fail "everything moved although there was room for 448 MiB only"
+[ "$after" -lt "$before" ] || fail "nothing moved although there was room for 448 MiB"
+[ $((before - after)) -le $((448 * 1024)) ] || fail "more moved than there was room for"
+number=0
+for helper in $pids_c; do
+    number=$((number + 1))
+    finish "c$number" "$helper" 131072
+done
 
 echo "== 3. The service does the same on its own, inside its sandbox"
 printf 'min_swap = 16M\nmax_ram = 100%%\nsettle = 2s\ninterval = 1s\n' > "$conf"

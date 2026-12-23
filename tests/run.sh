@@ -13,6 +13,7 @@ mkdir -p "$proc"
 GIB=1048576 # in kB, as /proc counts
 
 machine() { # RAM_GIB AVAILABLE_GIB, then swap lines on stdin: PATH TYPE SIZE_GIB USED_GIB PRIORITY
+    rm -rf "$proc"/[0-9]*
     total=0
     used=0
     printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n' > "$proc/swaps"
@@ -24,6 +25,11 @@ machine() { # RAM_GIB AVAILABLE_GIB, then swap lines on stdin: PATH TYPE SIZE_GI
     done
     printf 'MemTotal: %s kB\nMemFree: 1 kB\nMemAvailable: %s kB\nSwapTotal: %s kB\nSwapFree: %s kB\n' \
         $(($1 * GIB)) $(($2 * GIB)) $((total * GIB)) $(((total - used) * GIB)) > "$proc/meminfo"
+}
+
+program() { # PID NAME SWAP_GIB: a program with this much in swap
+    mkdir -p "$proc/$1"
+    printf 'Name:\t%s\nState:\tS (sleeping)\nVmSwap:\t%s kB\n' "$2" $(($3 * GIB)) > "$proc/$1/status"
 }
 
 run() { "$bin" --proc "$proc" --config "$conf" "$@"; }
@@ -64,9 +70,12 @@ check "status RAM" 0 "RAM   17.0 GiB of 31.0 GiB used (55%)" run status
 check "status swap" 0 "Swap  7.0 GiB of 8.0 GiB used (88%)" run status
 check "status device" 0 "/dev/nvme0n1p3  partition  7.0 GiB of 8.0 GiB  priority -1" run status
 check "status is the default" 0 "A clean now would move all of it" run
+program 4242 firefox 3
+program 4243 clangd 1
+check "status biggest program" 0 "The biggest program in swap is firefox (4242) with 3.0 GiB." run status
 check "status service waits" 0 "The service waits for RAM use to stay under 15.5 GiB for 60s" run status
 check "clean fits" 0 "Would move 7.0 GiB back into RAM, swap is empty." run clean
-check "clean names the device" 0 "/dev/nvme0n1p3: would move 7.0 GiB of 7.0 GiB." run clean
+check "clean names the device" 0 "/dev/nvme0n1p3: would move 7.0 GiB." run clean
 check "quiet" 0 "" run --quiet clean
 [ -z "$(run --quiet clean 2>&1)" ] || { echo "FAIL quiet prints something"; failed=$((failed + 1)); }
 
@@ -87,15 +96,34 @@ check "clean moves it anyway" 0 "Would move 2.0 GiB" run clean
 machine 8 5 <<'EOF'
 /dev/sda2 partition 16 6 -2
 EOF
-check "status partial" 0 "A clean now would move about 4.2 GiB, the rest does not fit" run status
-check "clean partial" 3 "Would move 4.2 GiB back into RAM, 1.8 GiB stays in swap" run clean
+for pid in 1 2 3 4 5 6; do program "30$pid" "tab$pid" 1; done
+check "status partial" 0 "A clean now would move up to 4.2 GiB, no more fits while 819 MiB of RAM is kept free." run status
+check "clean partial" 3 "Would move up to 4.2 GiB back into RAM, at least 1.8 GiB stays in swap" run clean
+check "clean partial device" 3 "/dev/sda2: would move up to 4.2 GiB of 6.0 GiB." run clean
+
+# The same, but it all belongs to one program: that cannot come back in part
+machine 8 5 <<'EOF'
+/dev/sda2 partition 16 6 -2
+EOF
+program 500 blender 6
+check "status one big program" 0 "A clean now would move nothing: 4.2 GiB of RAM can be used and the next step needs 6.0 GiB." run status
+check "clean one big program" 3 "/dev/sda2: no room for it: 4.2 GiB of RAM can be used, it needs 6.0 GiB." run clean
 
 # No room at all
 machine 8 0 <<'EOF'
 /dev/sda2 partition 16 6 -2
 EOF
-check "status no room" 0 "A clean now would move nothing" run status
+check "status no room" 0 "A clean now would move nothing: 0 B of RAM can be used" run status
 check "clean no room" 3 "no room for it" run clean
+
+# Two big programs and little room: the next step is one of them
+machine 8 3 <<'EOF'
+/dev/sda2 partition 16 6 -2
+EOF
+program 600 blender 4
+program 601 krita 2
+check "clean names the program" 3 "no room for the next step: 2.2 GiB of RAM can be used, and blender (600) alone has 4.0 GiB in swap." run clean
+check "clean moves nothing" 3 "Would move nothing, 6.0 GiB stays in swap." run clean
 
 # Empty swap, and none
 machine 16 8 <<'EOF'
@@ -111,8 +139,9 @@ check "clean no swap" 0 "No swap is active." run clean
 machine 8 5 <<'EOF'
 /dev/sda2 partition 16 6 -2
 EOF
-printf 'reserve = 4G\nmin_swap = 1G\nmax_ram = 80%%\nsettle = 2m\n' > "$conf"
-check "config reserve" 3 "Would move 1.0 GiB back into RAM, 5.0 GiB stays in swap" run clean
+for pid in 1 2 3 4 5 6; do program "30$pid" "tab$pid" 1; done
+printf 'reserve = 3G\nmin_swap = 1G\nmax_ram = 80%%\nsettle = 2m\n' > "$conf"
+check "config reserve" 3 "Would move up to 2.0 GiB back into RAM, at least 4.0 GiB stays in swap" run clean
 check "config settle" 0 "has stayed under 6.4 GiB for 120s" run status
 printf 'reserve = most\n' > "$conf"
 check "config bad value" 1 "swapmaid.conf:1: reserve:" run status

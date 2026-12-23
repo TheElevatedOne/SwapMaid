@@ -19,8 +19,8 @@
 #define MIB (1024ULL * 1024ULL)
 #define GIB (1024ULL * MIB)
 
-/* With less room than this a swap device is not worth turning off. */
-#define MIN_ROOM (64 * MIB)
+/* Room that is left spare on top of the biggest program, for what moves between two looks. */
+#define SLACK (128 * MIB)
 /* The service waits this long after a clean that did not go through. */
 #define BACKOFF 300
 
@@ -60,6 +60,13 @@ struct swapdev {
     int priority;
 };
 
+/* What the programs have in swap. Shared memory and tmpfs files in swap belong to none of them. */
+struct swappers {
+    uint64_t sum, biggest;
+    int pid;       /* the one with the most */
+    char name[32];
+};
+
 /* Where things are read from. The tests point these at made-up files. */
 struct env {
     const char *proc;
@@ -93,6 +100,7 @@ int read_meminfo(const struct env *env, struct meminfo *out);
 int read_swaps(const struct env *env, struct swapdev *devs, int max);
 void sort_by_priority(struct swapdev *devs, int count);
 uint64_t swap_used(const struct swapdev *devs, int count);
+int read_swappers(const struct env *env, struct swappers *out);
 int discard_flags(const char *options);
 int swapon_flags(const struct env *env, const struct swapdev *dev);
 void swapon_command(const char *path, int flags, char *buf, size_t len);
@@ -121,8 +129,16 @@ struct clean_result {
     int lost_flags;
 };
 
-uint64_t clean_estimate(const struct config *config, const struct meminfo *mem, const struct swapdev *devs,
-                        int count);
+struct estimate {
+    uint64_t moved;      /* at most this much would move */
+    bool partial;        /* not all of it */
+    uint64_t room, step; /* when it stops: the RAM that can be used, and what the next step takes */
+};
+
+uint64_t clean_step(uint64_t dev_used, uint64_t loose, uint64_t biggest);
+bool clean_must_stop(uint64_t available, uint64_t floor, uint64_t dev_used, uint64_t biggest);
+void clean_estimate(const struct config *config, const struct meminfo *mem, const struct swapdev *devs, int count,
+                    const struct swappers *swappers, struct estimate *out);
 int clean_swap(const struct env *env, const struct config *config, bool dry_run, struct clean_result *result);
 
 /* watch.c */

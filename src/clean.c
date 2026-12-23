@@ -7,20 +7,58 @@ static uint64_t room_in(const struct meminfo *mem, uint64_t reserve) {
     return mem->available > reserve ? mem->available - reserve : 0;
 }
 
-/* How much a clean would move right now. devs has to be sorted by priority. */
-uint64_t clean_estimate(const struct config *config, const struct meminfo *mem, const struct swapdev *devs,
-                        int count) {
-    uint64_t room = room_in(mem, amount_of(config->reserve, mem->total)), moved = 0;
+/* Swap that belongs to no program: shared memory and tmpfs files. */
+static uint64_t loose_in(const struct meminfo *mem, const struct swappers *swappers) {
+    uint64_t in_swap = mem->swap_total - mem->swap_free;
 
-    for (int i = 0; i < count && room >= MIN_ROOM; i++) {
-        uint64_t part = devs[i].used < room ? devs[i].used : room;
+    return in_swap > swappers->sum ? in_swap - swappers->sum : 0;
+}
 
-        moved += part;
-        room -= part;
-        if (part < devs[i].used)
-            break;
+/*
+ * The room the next step needs. swapoff(2) first brings back everything that belongs to no
+ * program ("loose"), then one program after the other, and a signal only stops it between two
+ * of those. So it must not go on unless the biggest program still fits, with some to spare,
+ * or all that is left fits anyway.
+ */
+uint64_t clean_step(uint64_t dev_used, uint64_t loose, uint64_t biggest) {
+    uint64_t step = loose + biggest + SLACK;
+
+    return dev_used < step ? dev_used : step;
+}
+
+/* Asked every 20 ms while a device is being emptied. */
+bool clean_must_stop(uint64_t available, uint64_t floor, uint64_t dev_used, uint64_t biggest) {
+    uint64_t room = available > floor ? available - floor : 0;
+
+    return room < clean_step(dev_used, 0, biggest);
+}
+
+/* What a clean would do right now. devs has to be sorted by priority. */
+void clean_estimate(const struct config *config, const struct meminfo *mem, const struct swapdev *devs, int count,
+                    const struct swappers *swappers, struct estimate *out) {
+    uint64_t room = room_in(mem, amount_of(config->reserve, mem->total));
+    uint64_t loose = loose_in(mem, swappers);
+
+    memset(out, 0, sizeof *out);
+    for (int i = 0; i < count; i++) {
+        uint64_t step = clean_step(devs[i].used, loose, swappers->biggest);
+
+        if (devs[i].used == 0)
+            continue;
+        if (room < step) {
+            out->partial = true;
+            out->room = room;
+            out->step = step;
+            return;
+        }
+        if (devs[i].used > room) {
+            out->moved += room;
+            out->partial = true;
+            return;
+        }
+        out->moved += devs[i].used;
+        room -= devs[i].used;
     }
-    return moved;
 }
 
 static bool is_active(const struct env *env, const char *path, bool *known) {
@@ -55,20 +93,35 @@ static bool bring_back(const struct swapdev *dev, int flags, struct clean_result
     return false;
 }
 
+static void no_room(const struct swapdev *dev, uint64_t room, uint64_t step, const struct swappers *swappers) {
+    if (swappers->biggest > 0 && step < dev->used)
+        say("%s: no room for the next step: %s of RAM can be used, and %s (%d) alone has %s in swap.", dev->path,
+            size_text(room), swappers->name, swappers->pid, size_text(swappers->biggest));
+    else
+        say("%s: no room for it: %s of RAM can be used, it needs %s.", dev->path, size_text(room),
+            size_text(step));
+}
+
 static void report(const struct clean_result *result, uint64_t reserve, bool dry_run) {
     uint64_t moved = result->before > result->after ? result->before - result->after : 0;
-    const char *did = dry_run ? "Would move" : "Moved";
 
-    if (result->after == 0) {
-        say("%s %s back into RAM, swap is empty.", did, size_text(moved));
-    } else if (result->interrupted) {
-        say("Stopped. %s %s back into RAM, %s stays in swap.", did, size_text(moved), size_text(result->after));
-    } else if (result->partial) {
-        say("%s %s back into RAM, %s stays in swap: the rest does not fit while %s of RAM is kept free.", did,
+    if (moved == 0 && result->after > 0)
+        say("%s nothing, %s stays in swap.", dry_run ? "Would move" : "Moved", size_text(result->after));
+    else if (dry_run && result->partial)
+        say("Would move up to %s back into RAM, at least %s stays in swap: no more fits while %s of RAM is "
+            "kept free.",
             size_text(moved), size_text(result->after), size_text(reserve));
-    } else {
-        say("%s %s back into RAM, %s stays in swap.", did, size_text(moved), size_text(result->after));
-    }
+    else if (dry_run)
+        say("Would move %s back into RAM, swap is empty.", size_text(moved));
+    else if (result->after == 0)
+        say("Moved %s back into RAM, swap is empty.", size_text(moved));
+    else if (result->interrupted)
+        say("Stopped. Moved %s back into RAM, %s stays in swap.", size_text(moved), size_text(result->after));
+    else if (result->partial)
+        say("Moved %s back into RAM, %s stays in swap: no more fits while %s of RAM is kept free.",
+            size_text(moved), size_text(result->after), size_text(reserve));
+    else
+        say("Moved %s back into RAM, %s stays in swap.", size_text(moved), size_text(result->after));
 }
 
 /*
@@ -78,6 +131,7 @@ static void report(const struct clean_result *result, uint64_t reserve, bool dry
 int clean_swap(const struct env *env, const struct config *config, bool dry_run, struct clean_result *result) {
     static struct swapdev devs[MAX_SWAPS];
     struct meminfo mem;
+    struct swappers swappers;
     uint64_t reserve, planned = 0;
     /* Set once a default-priority device went to the back of the kernel's queue. */
     bool requeue = false;
@@ -98,13 +152,15 @@ int clean_swap(const struct env *env, const struct config *config, bool dry_run,
         return RC_OK;
     }
     reserve = amount_of(config->reserve, mem.total);
+    if (read_swappers(env, &swappers) != 0)
+        return RC_ERROR;
 
     for (int i = 0; i < count; i++) {
         const struct swapdev *dev = &devs[i];
         /* Empty, but it has to follow the one before it to keep their order. */
         bool follow = dev->used == 0 && requeue && dev->priority < 0;
         bool known, stop = false;
-        uint64_t room;
+        uint64_t room, step;
         int flags, err = 0;
 
         if (dev->used == 0 && !follow)
@@ -113,14 +169,14 @@ int clean_swap(const struct env *env, const struct config *config, bool dry_run,
             result->interrupted = true;
             break;
         }
-        if (!dry_run && read_meminfo(env, &mem) != 0) {
+        if (!dry_run && (read_meminfo(env, &mem) != 0 || read_swappers(env, &swappers) != 0)) {
             result->failed = true;
             break;
         }
         room = room_in(&mem, reserve);
-        if (!follow && room < MIN_ROOM) {
-            say("%s: no room for it: %s of RAM is available and %s is kept free.", dev->path,
-                size_text(mem.available), size_text(reserve));
+        step = clean_step(dev->used, loose_in(&mem, &swappers), swappers.biggest);
+        if (room < step) {
+            no_room(dev, room, step, &swappers);
             result->partial = true;
             break;
         }
@@ -129,10 +185,13 @@ int clean_swap(const struct env *env, const struct config *config, bool dry_run,
         if (dry_run) {
             uint64_t part = dev->used < room ? dev->used : room;
 
-            if (!follow)
-                say("%s: would move %s of %s.", dev->path, size_text(part), size_text(dev->used));
+            if (part < dev->used)
+                say("%s: would move up to %s of %s.", dev->path, size_text(part), size_text(dev->used));
+            else if (!follow)
+                say("%s: would move %s.", dev->path, size_text(part));
             planned += part;
             mem.available -= part;
+            mem.swap_free += part;
             if (part < dev->used) {
                 result->partial = true;
                 break;

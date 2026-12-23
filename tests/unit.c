@@ -30,6 +30,12 @@ static struct {
     struct meminfo mem;
     struct swapdev devs[8], gone;
     int count;
+    struct {
+        char name[16];
+        uint64_t swap;
+        int dev; /* the device its swap is in */
+    } programs[16];
+    int programs_count;
     int fail_off;        /* errno swapoff fails with */
     bool vanish;         /* the device does not come back after swapoff */
     int swapon_failures; /* this many sys_swapon() calls fail first */
@@ -81,11 +87,36 @@ static void write_world(void) {
                            (unsigned long long)(world.devs[i].used / 1024), world.devs[i].priority);
     }
     put("swaps", text);
+
+    /* /proc/PID/status of every program, and of a kernel thread, which has no VmSwap line. */
+    for (int i = 0; i < 16; i++) {
+        char name[64];
+
+        snprintf(name, sizeof name, "%d", 100 + i);
+        snprintf(text, sizeof text, "%s/%s", world.dir, name);
+        if (i >= world.programs_count) {
+            snprintf(text, sizeof text, "%s/%s/status", world.dir, name);
+            unlink(text);
+            snprintf(text, sizeof text, "%s/%s", world.dir, name);
+            rmdir(text);
+            continue;
+        }
+        mkdir(text, 0700);
+        snprintf(name, sizeof name, "%d/status", 100 + i);
+        snprintf(text, sizeof text, "Name:\t%s\nUmask:\t0022\nState:\tS (sleeping)\nVmRSS:\t    2048 kB\n"
+                                    "VmSwap:\t%8llu kB\nThreads:\t1\n",
+                 world.programs[i].name, (unsigned long long)(world.programs[i].swap / 1024));
+        put(name, text);
+    }
+    snprintf(text, sizeof text, "%s/2", world.dir);
+    mkdir(text, 0700);
+    put("2/status", "Name:\tkthreadd\nState:\tS (sleeping)\nThreads:\t1\n");
 }
 
 static void machine(uint64_t ram, uint64_t available) {
     world.mem = (struct meminfo){ram, available, 0, 0};
     world.count = 0;
+    world.programs_count = 0;
     world.fail_off = 0;
     world.vanish = false;
     world.swapon_failures = 0;
@@ -104,6 +135,15 @@ static void add_swap(const char *path, bool block, uint64_t size, uint64_t used,
     dev->size = size;
     dev->used = used;
     dev->priority = priority;
+    write_world();
+}
+
+/* A program with this much in the swap device that was added last. */
+static void add_program(const char *name, uint64_t swap) {
+    strcpy(world.programs[world.programs_count].name, name);
+    world.programs[world.programs_count].swap = swap;
+    world.programs[world.programs_count].dev = world.count - 1;
+    world.programs_count++;
     write_world();
 }
 
@@ -134,27 +174,52 @@ int sys_swapon(const char *path, int flags) {
     return 0;
 }
 
+static void take(uint64_t *from, uint64_t amount) {
+    *from -= amount;
+    world.mem.available = world.mem.available > amount ? world.mem.available - amount : 0;
+}
+
+/*
+ * swapoff as the kernel does it: first everything that belongs to no program, then one program
+ * after the other, and it only looks for the signal between two programs. The signal comes
+ * when the real clean_must_stop() says so.
+ */
 enum cycle sys_cycle(const struct env *unused, const struct swapdev *dev, int flags, uint64_t floor, int *err) {
     struct swapdev *found = NULL;
-    uint64_t room = world.mem.available > floor ? world.mem.available - floor : 0;
+    uint64_t owned = 0;
+    int index = -1;
 
     (void)unused;
     record("cycle", dev->path, flags);
-    for (int i = 0; i < world.count; i++)
-        if (strcmp(world.devs[i].path, dev->path) == 0)
+    for (int i = 0; i < world.count; i++) {
+        if (strcmp(world.devs[i].path, dev->path) == 0) {
             found = &world.devs[i];
+            index = i;
+        }
+    }
     if (!found || world.fail_off) {
         *err = found ? world.fail_off : ENOENT;
         return CYCLE_FAILED;
     }
-    if (found->used > room) {
-        found->used -= room;
-        world.mem.available -= room;
-        write_world();
-        return CYCLE_STOPPED;
+    for (int i = 0; i < world.programs_count; i++)
+        if (world.programs[i].dev == index)
+            owned += world.programs[i].swap;
+    take(&found->used, found->used - owned);
+    for (int i = 0; i < world.programs_count; i++) {
+        uint64_t biggest = 0;
+
+        if (world.programs[i].dev != index)
+            continue;
+        for (int j = 0; j < world.programs_count; j++)
+            if (world.programs[j].swap > biggest)
+                biggest = world.programs[j].swap;
+        if (clean_must_stop(world.mem.available, floor, found->used, biggest)) {
+            write_world();
+            return CYCLE_STOPPED;
+        }
+        take(&found->used, world.programs[i].swap);
+        world.programs[i].swap = 0;
     }
-    world.mem.available -= found->used;
-    found->used = 0;
     if (world.vanish) {
         world.gone = *found;
         *found = world.devs[--world.count];
@@ -398,17 +463,53 @@ static void test_watch(void) {
     CHECK(watch_step(&watcher, &config, &calm, 30) == WAIT_SWAP);
 }
 
+static void test_steps(void) {
+    struct swappers swappers;
+
+    /* All that is left fits: go on, however big the programs are. */
+    CHECK(clean_step(GIB, 0, 4 * GIB) == GIB);
+    CHECK(!clean_must_stop(3 * GIB, GIB, GIB, 4 * GIB));
+    CHECK(!clean_must_stop(2 * GIB, GIB, GIB, 4 * GIB));
+    CHECK(clean_must_stop(2 * GIB - 1, GIB, GIB, 4 * GIB));
+    /* It does not all fit: the biggest program has to, with some to spare. */
+    CHECK(clean_step(8 * GIB, 0, 2 * GIB) == 2 * GIB + SLACK);
+    CHECK(clean_step(8 * GIB, GIB, 2 * GIB) == 3 * GIB + SLACK);
+    CHECK(!clean_must_stop(4 * GIB, GIB, 8 * GIB, 2 * GIB));
+    CHECK(!clean_must_stop(3 * GIB + SLACK, GIB, 8 * GIB, 2 * GIB));
+    CHECK(clean_must_stop(3 * GIB + SLACK - 1, GIB, 8 * GIB, 2 * GIB));
+    /* Under the floor already. */
+    CHECK(clean_must_stop(GIB / 2, GIB, 8 * GIB, 0));
+    /* Nothing left: never. */
+    CHECK(!clean_must_stop(0, GIB, 0, 2 * GIB));
+
+    machine(8 * GIB, 5 * GIB);
+    add_swap("/dev/sda2", true, 16 * GIB, 6 * GIB, -2);
+    CHECK(read_swappers(&env, &swappers) == 0 && swappers.sum == 0 && swappers.biggest == 0);
+    add_program("small", 512 * MIB);
+    add_program("Web Content", 2 * GIB);
+    add_program("other", GIB);
+    CHECK(read_swappers(&env, &swappers) == 0);
+    CHECK(swappers.sum == 3 * GIB + 512 * MIB && swappers.biggest == 2 * GIB);
+    CHECK(swappers.pid == 101 && strcmp(swappers.name, "Web Content") == 0);
+}
+
 static void test_clean(void) {
     struct config config;
     struct clean_result result;
     struct swapdev devs[MAX_SWAPS];
+    struct swappers swappers;
+    struct estimate estimate;
     struct meminfo mem;
+    uint64_t reserve8 = 0;
 
     config_defaults(&config);
+    reserve8 = amount_of(config.reserve, 8 * GIB);
 
     /* It all fits: this machine as it is. */
     machine(31 * GIB, 14 * GIB);
     add_swap("/dev/nvme0n1p3", true, 8 * GIB, 7 * GIB + 512 * MIB, -1);
+    add_program("firefox", 3 * GIB);
+    add_program("clangd", GIB);
     CHECK(clean_swap(&env, &config, false, &result) == RC_OK);
     CHECK(result.before == 7 * GIB + 512 * MIB && result.after == 0 && result.cycled == 1 && !result.partial);
     CHECK(strcmp(world.log, "cycle:/dev/nvme0n1p3:0 ") == 0);
@@ -423,39 +524,73 @@ static void test_clean(void) {
     /* Swap bigger than the RAM with little in it: its size does not matter. */
     machine(16 * GIB, 10 * GIB);
     add_swap("/dev/sda2", true, 64 * GIB, 2 * GIB, -2);
+    add_program("one", 2 * GIB);
     CHECK(clean_swap(&env, &config, false, &result) == RC_OK && result.after == 0);
 
-    /* More in swap than RAM has room for: move what fits and stop at the reserve. */
+    /* More in swap than RAM has room for: whole programs come back while the biggest still fits. */
     machine(8 * GIB, 5 * GIB);
     add_swap("/dev/sda2", true, 16 * GIB, 6 * GIB, -2);
+    add_program("a", 2 * GIB);
+    add_program("b", GIB);
+    add_program("c", GIB);
+    add_program("d", 2 * GIB);
     read_meminfo(&env, &mem);
     read_swaps(&env, devs, MAX_SWAPS);
-    CHECK(clean_estimate(&config, &mem, devs, 1) == 5 * GIB - amount_of(config.reserve, 8 * GIB));
+    read_swappers(&env, &swappers);
+    clean_estimate(&config, &mem, devs, 1, &swappers, &estimate);
+    CHECK(estimate.partial && estimate.moved == 5 * GIB - reserve8);
     CHECK(clean_swap(&env, &config, false, &result) == RC_PARTIAL);
-    CHECK(result.partial && result.cycled == 0 && !result.lost);
-    CHECK(world.mem.available == amount_of(config.reserve, 8 * GIB));
-    /* /proc counts in kB */
-    CHECK(result.after / 1024 == (6 * GIB - (5 * GIB - amount_of(config.reserve, 8 * GIB))) / 1024);
-    CHECK(world.count == 1);
-    /* Again right away: RAM is at the reserve, so there is no room and nothing is touched. */
+    CHECK(result.partial && result.cycled == 0 && !result.lost && world.count == 1);
+    /* a and b came back; c would fit, but d, the biggest one left, would not. */
+    CHECK(result.after == 3 * GIB && world.mem.available == 2 * GIB);
+    CHECK(world.mem.available >= reserve8);
+    /* Again right away: no room for the next step, so nothing is touched. */
     world.log[0] = '\0';
     CHECK(clean_swap(&env, &config, false, &result) == RC_PARTIAL && world.log[0] == '\0');
     CHECK(result.after == result.before);
     read_meminfo(&env, &mem);
     read_swaps(&env, devs, MAX_SWAPS);
-    CHECK(clean_estimate(&config, &mem, devs, 1) == 0);
+    read_swappers(&env, &swappers);
+    clean_estimate(&config, &mem, devs, 1, &swappers, &estimate);
+    CHECK(estimate.partial && estimate.moved == 0 && estimate.step == 2 * GIB + SLACK);
+    CHECK(estimate.room == 2 * GIB - reserve8);
+
+    /* One program has more in swap than there is room: it cannot come back in part, so nothing does. */
+    machine(8 * GIB, 5 * GIB);
+    add_swap("/dev/sda2", true, 16 * GIB, 6 * GIB, -2);
+    add_program("huge", 6 * GIB);
+    CHECK(clean_swap(&env, &config, false, &result) == RC_PARTIAL && world.log[0] == '\0');
+    CHECK(world.mem.available == 5 * GIB);
+
+    /* Shared memory in swap belongs to no program and comes back first, in one piece. */
+    machine(8 * GIB, 5 * GIB);
+    add_swap("/dev/sda2", true, 16 * GIB, 6 * GIB, -2);
+    CHECK(clean_swap(&env, &config, false, &result) == RC_PARTIAL && world.log[0] == '\0');
+    add_program("a", GIB);
+    add_program("b", GIB);
+    add_program("c", GIB);
+    add_program("d", GIB);
+    CHECK(clean_swap(&env, &config, false, &result) == RC_PARTIAL && world.log[0] != '\0');
+    /* 2 GiB of shared memory, then a and b. */
+    CHECK(result.after == 2 * GIB && world.mem.available == GIB && world.mem.available >= reserve8);
 
     /* More used swap than the whole RAM. */
     machine(4 * GIB, 3 * GIB);
     add_swap("/dev/sda2", true, 32 * GIB, 20 * GIB, -2);
+    for (int i = 0; i < 10; i++)
+        add_program("worker", 2 * GIB);
     CHECK(clean_swap(&env, &config, false, &result) == RC_PARTIAL && world.count == 1);
-    CHECK(world.mem.available == amount_of(config.reserve, 4 * GIB));
+    CHECK(result.after == 18 * GIB && world.mem.available == GIB);
+    CHECK(world.mem.available >= amount_of(config.reserve, 4 * GIB));
 
     /* A reserve given as a size. */
-    config.reserve = (struct amount){false, 4 * GIB};
+    config.reserve = (struct amount){false, 2 * GIB};
     machine(8 * GIB, 5 * GIB);
     add_swap("/dev/sda2", true, 16 * GIB, 6 * GIB, -2);
-    CHECK(clean_swap(&env, &config, false, &result) == RC_PARTIAL && world.mem.available == 4 * GIB);
+    for (int i = 0; i < 6; i++)
+        add_program("worker", GIB);
+    CHECK(clean_swap(&env, &config, false, &result) == RC_PARTIAL && world.mem.available >= 2 * GIB);
+    CHECK(result.after == 4 * GIB);
     config_defaults(&config);
 
     /* Several devices: highest priority first, each back with its own priority. */
@@ -469,12 +604,14 @@ static void test_clean(void) {
     /* Two devices, room for the first and part of the second. */
     machine(16 * GIB, 6 * GIB);
     add_swap("/dev/a", true, 8 * GIB, 2 * GIB, 10);
+    add_program("a1", GIB);
+    add_program("a2", GIB);
     add_swap("/dev/b", true, 8 * GIB, 5 * GIB, 5);
-    read_meminfo(&env, &mem);
-    read_swaps(&env, devs, MAX_SWAPS);
-    CHECK(clean_estimate(&config, &mem, devs, 2) == 6 * GIB - amount_of(config.reserve, 16 * GIB));
+    for (int i = 0; i < 5; i++)
+        add_program("b", GIB);
     CHECK(clean_swap(&env, &config, false, &result) == RC_PARTIAL && result.cycled == 1);
-    CHECK(world.devs[0].used == 0 && world.devs[1].used > 0 && world.devs[1].used < 5 * GIB);
+    CHECK(world.devs[0].used == 0 && world.devs[1].used == 3 * GIB);
+    CHECK(world.mem.available >= amount_of(config.reserve, 16 * GIB));
 
     /* Default priorities: an emptied device goes to the back, so the ones after it follow. */
     machine(32 * GIB, 20 * GIB);
@@ -527,15 +664,18 @@ static void test_clean(void) {
     CHECK(clean_swap(&env, &config, false, &result) == RC_PARTIAL && result.interrupted && world.log[0] == '\0');
     stop_requested = 0;
 
-    /* A dry run calls nothing and predicts the same. */
+    /* A dry run calls nothing; for a partial clean it gives the most that could move. */
     machine(8 * GIB, 5 * GIB);
     add_swap("/dev/sda2", true, 16 * GIB, 6 * GIB, -2);
+    for (int i = 0; i < 6; i++)
+        add_program("worker", GIB);
     CHECK(clean_swap(&env, &config, true, &result) == RC_PARTIAL && world.log[0] == '\0');
-    CHECK(result.after == 6 * GIB - (5 * GIB - amount_of(config.reserve, 8 * GIB)));
+    CHECK(result.after == 6 * GIB - (5 * GIB - reserve8));
     CHECK(world.mem.available == 5 * GIB && world.devs[0].used == 6 * GIB);
     machine(31 * GIB, 14 * GIB);
     add_swap("/dev/nvme0n1p3", true, 8 * GIB, 7 * GIB, -1);
     CHECK(clean_swap(&env, &config, true, &result) == RC_OK && result.after == 0 && world.log[0] == '\0');
+    machine(8 * GIB, 5 * GIB);
 }
 
 int main(void) {
@@ -560,6 +700,7 @@ int main(void) {
     test_proc();
     test_flags();
     test_watch();
+    test_steps();
     test_clean();
 
     for (const char *const *name = (const char *const[]){"meminfo", "swaps", "fstab", "conf", "swapfile", "other", NULL};
@@ -567,7 +708,12 @@ int main(void) {
         snprintf(path, sizeof path, "%s/%s", world.dir, *name);
         unlink(path);
     }
-    rmdir(world.dir);
+    snprintf(path, sizeof path, "%s/2/status", world.dir);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/2", world.dir);
+    rmdir(path);
+    if (rmdir(world.dir) != 0)
+        printf("note: %s was not removed\n", world.dir);
     printf("unit: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }
